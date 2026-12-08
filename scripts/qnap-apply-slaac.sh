@@ -188,7 +188,36 @@ if [ "$CRON_MODE" -eq 1 ]; then
   exit 0
 fi
 
-echo "=== 4. Ensure QNAP persistent cron ($CRON_FILE) ==="
+echo "=== 4. Ensure Tailscale Exit Node advertisement (--advertise-exit-node) ==="
+if [ "${ENABLE_EXIT_NODE:-1}" = "1" ]; then
+  if ! read_env QNAP_TS_EXTRA_ARGS | grep -Fq -- "--advertise-exit-node"; then
+    awk '
+      /^QNAP_TS_EXTRA_ARGS=/ {
+        sub(/\r$/, "")
+        val = substr($0, index($0, "=") + 1)
+        if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+            (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
+          q = substr(val, 1, 1)
+          inner = substr(val, 2, length(val) - 2)
+          print "QNAP_TS_EXTRA_ARGS=" q (inner == "" ? "--advertise-exit-node" : inner " --advertise-exit-node") q
+        } else if (val == "") {
+          print "QNAP_TS_EXTRA_ARGS=--advertise-exit-node"
+        } else {
+          print "QNAP_TS_EXTRA_ARGS=" val " --advertise-exit-node"
+        }
+        next
+      }
+      { print }
+    ' "$ENV_FILE" > "${ENV_FILE}.tmp" && mv "${ENV_FILE}.tmp" "$ENV_FILE"
+    echo "UPDATED: appended --advertise-exit-node to QNAP_TS_EXTRA_ARGS in $ENV_FILE"
+  else
+    echo "OK: QNAP_TS_EXTRA_ARGS already includes --advertise-exit-node"
+  fi
+  "$DOCKER_BIN" exec "$TS_NAME" tailscale set --advertise-exit-node=true
+  echo "OK: $TS_NAME advertising exit node (approve in Tailscale Admin Console or autoApprovers)"
+fi
+
+echo "=== 5. Ensure QNAP persistent cron ($CRON_FILE) ==="
 CRON_CMD="$DEPLOY_DIR/qnap-apply-slaac.sh --cron >> $CRON_LOG 2>&1"
 CRON_LINE="$CRON_SCHEDULE $CRON_CMD"
 if [ -f "$CRON_FILE" ]; then
@@ -209,7 +238,7 @@ else
   echo "WARN: $CRON_FILE not found (non-QTS host?); skipped cron install"
 fi
 
-echo "=== 5. Verify live IPv6 reachability & Tailscale netcheck ==="
+echo "=== 6. Verify live IPv6 reachability & Tailscale netcheck ==="
 echo "--- ip -6 addr show dev eth0 ---"
 "$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0
 echo "--- ip -6 route show ---"
