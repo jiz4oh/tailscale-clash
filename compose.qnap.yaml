@@ -17,6 +17,10 @@ services:
       - net.ipv4.ip_forward=1
       - net.ipv6.conf.all.forwarding=${QNAP_IPV6_FORWARDING:?set QNAP_IPV6_FORWARDING in .env}
       - net.ipv6.conf.default.forwarding=${QNAP_IPV6_FORWARDING:?set QNAP_IPV6_FORWARDING in .env}
+      - net.ipv6.conf.all.accept_ra=2
+      - net.ipv6.conf.default.accept_ra=2
+      - net.ipv6.conf.all.autoconf=1
+      - net.ipv6.conf.default.autoconf=1
     volumes:
       - ./shellcrash:/etc/ShellCrash
     extra_hosts:
@@ -24,7 +28,6 @@ services:
     networks:
       proxy:
         ipv4_address: ${SHELLCRASH_IP:?set SHELLCRASH_IP in .env}
-        ipv6_address: ${SHELLCRASH_IPV6:?set SHELLCRASH_IPV6 in .env}
       backend:
         ipv4_address: ${BACKEND_IP:?set BACKEND_IP in .env}
   #

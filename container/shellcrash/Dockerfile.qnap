@@ -21,3 +21,12 @@ RUN apk add --no-cache iptables iptables-legacy \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/bfstart \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/shellcrash \
     && touch /etc/s6-overlay/s6-rc.d/user/contents.d/afstart
+
+# Auto-track upstream dynamic IPv6 prefixes via SLAAC (accept_ra=2 overrides forwarding=1).
+COPY enable-ipv6-slaac.sh /usr/local/sbin/enable-ipv6-slaac.sh
+RUN chmod +x /usr/local/sbin/enable-ipv6-slaac.sh \
+    && mkdir -p /etc/s6-overlay/s6-rc.d/ipv6-slaac \
+    && printf 'oneshot\n' > /etc/s6-overlay/s6-rc.d/ipv6-slaac/type \
+    && printf '/usr/local/sbin/enable-ipv6-slaac.sh\n' > /etc/s6-overlay/s6-rc.d/ipv6-slaac/up \
+    && touch /etc/s6-overlay/s6-rc.d/shellcrash/dependencies.d/ipv6-slaac \
+    && touch /etc/s6-overlay/s6-rc.d/user/contents.d/ipv6-slaac
