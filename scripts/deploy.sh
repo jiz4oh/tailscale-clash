@@ -85,7 +85,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
     echo "(new file: $TARGET_COMPOSE)"
   fi
   if [ "$MODE" = "qnap" ]; then
-    for rel in container/shellcrash/Dockerfile.qnap container/shellcrash/qnap-host-shim.sh; do
+    for rel in container/shellcrash/Dockerfile.qnap container/shellcrash/qnap-host-shim.sh container/shellcrash/enable-ipv6-slaac.sh; do
       echo "=== DRY-RUN: Diff $DEPLOY_DIR/$rel vs $REPO_DIR/$rel ==="
       if [ -f "$DEPLOY_DIR/$rel" ]; then
         diff -u "$DEPLOY_DIR/$rel" "$REPO_DIR/$rel" || true
@@ -102,7 +102,7 @@ mkdir -p "$BACKUP_DIR"
 [ -f "$TARGET_COMPOSE" ] && cp -p "$TARGET_COMPOSE" "$BACKUP_DIR/compose.yaml"
 if [ "$MODE" = "qnap" ]; then
   mkdir -p "$BACKUP_DIR/container/shellcrash" "$DEPLOY_DIR/container/shellcrash"
-  for f in Dockerfile.qnap qnap-host-shim.sh; do
+  for f in Dockerfile.qnap qnap-host-shim.sh enable-ipv6-slaac.sh; do
     [ -f "$DEPLOY_DIR/container/shellcrash/$f" ] && \
       cp -p "$DEPLOY_DIR/container/shellcrash/$f" "$BACKUP_DIR/container/shellcrash/$f"
   done
@@ -113,7 +113,8 @@ cp "$SRC_COMPOSE" "$TARGET_COMPOSE"
 if [ "$MODE" = "qnap" ]; then
   cp "$REPO_DIR/container/shellcrash/Dockerfile.qnap" "$DEPLOY_DIR/container/shellcrash/Dockerfile.qnap"
   cp "$REPO_DIR/container/shellcrash/qnap-host-shim.sh" "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh"
-  chmod +x "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh"
+  cp "$REPO_DIR/container/shellcrash/enable-ipv6-slaac.sh" "$DEPLOY_DIR/container/shellcrash/enable-ipv6-slaac.sh"
+  chmod +x "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh" "$DEPLOY_DIR/container/shellcrash/enable-ipv6-slaac.sh"
 fi
 git -C "$REPO_DIR" rev-parse --short HEAD > "$DEPLOY_DIR/.git-deployed-rev" 2>/dev/null || true
 

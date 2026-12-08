@@ -62,6 +62,8 @@ if [ "$MODE" = "qnap" ]; then
     "$DEPLOY_DIR/container/shellcrash/Dockerfile.qnap" "Dockerfile.qnap"
   check_file "$REPO_DIR/container/shellcrash/qnap-host-shim.sh" \
     "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh" "qnap-host-shim.sh"
+  check_file "$REPO_DIR/container/shellcrash/enable-ipv6-slaac.sh" \
+    "$DEPLOY_DIR/container/shellcrash/enable-ipv6-slaac.sh" "enable-ipv6-slaac.sh"
 fi
 
 # Check .env key drift (names only, never values)
