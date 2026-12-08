@@ -66,7 +66,7 @@ services:
       TS_HOSTNAME: ${TS_HOSTNAME:-shellcrash}
       TS_ROUTES: ${TS_ROUTES:?set TS_ROUTES in .env}
       TS_EXTRA_ARGS: ${QNAP_TS_EXTRA_ARGS?set QNAP_TS_EXTRA_ARGS in .env}
-      TS_TAILSCALED_EXTRA_ARGS: ${TS_TAILSCALED_EXTRA_ARGS:?set TS_TAILSCALED_EXTRA_ARGS in .env}
+      TS_TAILSCALED_EXTRA_ARGS: ${QNAP_TS_TAILSCALED_EXTRA_ARGS:?set QNAP_TS_TAILSCALED_EXTRA_ARGS in .env}
     volumes:
       - ./tailscale-state:/var/lib/tailscale
     depends_on:
