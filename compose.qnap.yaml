@@ -23,6 +23,7 @@ services:
       - net.ipv6.conf.default.autoconf=1
     volumes:
       - ./shellcrash:/etc/ShellCrash
+      - ./container/shellcrash/enable-ipv6-slaac.sh:/usr/local/sbin/enable-ipv6-slaac.sh:ro
     extra_hosts:
       - "qnap-host:${QNAP_HOST_SHIM_IP:?set QNAP_HOST_SHIM_IP in .env}"
     networks:
