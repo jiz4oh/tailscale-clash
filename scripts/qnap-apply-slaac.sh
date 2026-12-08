@@ -19,10 +19,36 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
-set -a
-# shellcheck disable=SC1090
-. "$ENV_FILE"
-set +a
+read_env() {
+  awk -v k="$1" '
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    {
+      pos = index($0, "=")
+      if (pos == 0) next
+      key = substr($0, 1, pos - 1)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", key)
+      if (key == k) {
+        val = substr($0, pos + 1)
+        gsub(/\r$/, "", val)
+        if ((substr(val, 1, 1) == "\"" && substr(val, length(val), 1) == "\"") ||
+            (substr(val, 1, 1) == "'"'"'" && substr(val, length(val), 1) == "'"'"'")) {
+          val = substr(val, 2, length(val) - 2)
+        }
+        print val
+        exit
+      }
+    }
+  ' "$ENV_FILE"
+}
+
+MACVLAN_NETWORK_NAME="${MACVLAN_NETWORK_NAME:-$(read_env MACVLAN_NETWORK_NAME)}"
+PARENT_IFACE="${PARENT_IFACE:-$(read_env PARENT_IFACE)}"
+SHELLCRASH_IP="${SHELLCRASH_IP:-$(read_env SHELLCRASH_IP)}"
+SC_CONTAINER_NAME="${SC_CONTAINER_NAME:-$(read_env SC_CONTAINER_NAME)}"
+TS_CONTAINER_NAME="${TS_CONTAINER_NAME:-$(read_env TS_CONTAINER_NAME)}"
+LAN_SUBNET="${LAN_SUBNET:-$(read_env LAN_SUBNET)}"
+GATEWAY_IP="${GATEWAY_IP:-$(read_env GATEWAY_IP)}"
+MACVLAN_IP_RANGE="${MACVLAN_IP_RANGE:-$(read_env MACVLAN_IP_RANGE)}"
 
 : "${MACVLAN_NETWORK_NAME:?set MACVLAN_NETWORK_NAME in .env}"
 : "${PARENT_IFACE:?set PARENT_IFACE in .env}"
