@@ -1,11 +1,10 @@
 #!/usr/bin/env sh
-# Idempotent QNAP cutover script: syncs tracked QNAP stack files from GitHub master,
-# pre-builds the new image (with ipv6-slaac oneshot) BEFORE stopping production,
-# recreates the external macvlan as IPv4-only (removing stale static IPv6 prefix),
-# restarts shellcrash + tailscale, and verifies live SLAAC IPv6 + netcheck.
-#
-# Run on QNAP:
-#   /share/Config/shellcrash/qnap-apply-slaac.sh
+# Idempotent QNAP IPv6 dynamic-prefix sync + stack alignment script.
+# - Keeps mihomo-macvlan on a permanent dummy ULA (fd00:131::/64) so Docker keeps EnableIPv6=true
+#   and never needs macvlan recreation when ISP rotates dynamic IPv6 prefixes.
+# - Syncs the live global IPv6 /64 prefix & default gateway from QNAP host PARENT_IFACE (qvs0)
+#   directly onto shellcrash eth0 via netlink (`ip -6 addr/route replace`) with zero downtime.
+# - Can be run repeatedly (e.g. via QNAP cron every 5 min) without restarting containers.
 
 set -eu
 
@@ -56,123 +55,88 @@ MACVLAN_IP_RANGE="${MACVLAN_IP_RANGE:-$(read_env MACVLAN_IP_RANGE)}"
 
 SC_NAME="${SC_CONTAINER_NAME:-shellcrash}"
 TS_NAME="${TS_CONTAINER_NAME:-shellcrash-tailscale}"
-BACKUP_DIR="$DEPLOY_DIR/.backups/$(date '+%Y%m%d-%H%M%S')"
-TMP_DIR="$(mktemp -d)"
-trap 'rm -rf "$TMP_DIR"' EXIT
+DUMMY_ULA_SUBNET="${DUMMY_ULA_SUBNET:-fd00:131::/64}"
+DUMMY_ULA_GW="${DUMMY_ULA_GW:-fd00:131::1}"
+HOST_SUFFIX="${SHELLCRASH_IPV6_SUFFIX:-::2}"
 
-fetch_file() {
-  rel="$1"
-  dst="$2"
-  url="${REPO_RAW}/${rel}"
-  if curl -fsSL --connect-timeout 5 --max-time 20 "$url" -o "$dst" 2>/dev/null; then
-    return 0
-  fi
-  if curl -fsSL -x "http://${SHELLCRASH_IP}:37890" --connect-timeout 5 --max-time 20 "$url" -o "$dst"; then
-    return 0
-  fi
-  echo "ERROR: failed to download $url" >&2
-  return 1
-}
-
-echo "=== 1. Inspect existing $MACVLAN_NETWORK_NAME IPv4 IPAM ==="
-# Read exact existing Subnet & Gateway from Docker if not set in .env
-if [ -z "${LAN_SUBNET:-}" ]; then
-  LAN_SUBNET="$("$DOCKER_BIN" network inspect "$MACVLAN_NETWORK_NAME" \
-    --format '{{range .IPAM.Config}}{{if not (contains .Subnet ":")}}{{.Subnet}}{{end}}{{end}}' 2>/dev/null || true)"
-fi
-if [ -z "${GATEWAY_IP:-}" ]; then
-  GATEWAY_IP="$("$DOCKER_BIN" network inspect "$MACVLAN_NETWORK_NAME" \
-    --format '{{range .IPAM.Config}}{{if not (contains .Subnet ":")}}{{.Gateway}}{{end}}{{end}}' 2>/dev/null || true)"
-fi
-# Fallback parser for older Docker templates without `contains`
-if [ -z "${LAN_SUBNET:-}" ] || [ -z "${GATEWAY_IP:-}" ]; then
-  NET_JSON="$("$DOCKER_BIN" network inspect "$MACVLAN_NETWORK_NAME")"
+echo "=== 1. Ensure $MACVLAN_NETWORK_NAME uses permanent dummy ULA ($DUMMY_ULA_SUBNET) ==="
+NET_JSON="$("$DOCKER_BIN" network inspect "$MACVLAN_NETWORK_NAME")"
+if printf '%s\n' "$NET_JSON" | grep -q "$DUMMY_ULA_SUBNET"; then
+  echo "OK: $MACVLAN_NETWORK_NAME already uses $DUMMY_ULA_SUBNET (zero-downtime sync mode)"
+else
   [ -z "${LAN_SUBNET:-}" ] && LAN_SUBNET="$(printf '%s\n' "$NET_JSON" | awk -F'"' '/"Subnet":/ && $4 !~ /:/ {print $4; exit}')"
   [ -z "${GATEWAY_IP:-}" ] && GATEWAY_IP="$(printf '%s\n' "$NET_JSON" | awk -F'"' '/"Gateway":/ && $4 !~ /:/ {print $4; exit}')"
+  : "${LAN_SUBNET:?could not determine LAN_SUBNET}"
+  : "${GATEWAY_IP:?could not determine GATEWAY_IP}"
+
+  "$DOCKER_BIN" stop "$TS_NAME" "$SC_NAME" || true
+  "$DOCKER_BIN" rm -f "$TS_NAME" "$SC_NAME" || true
+  "$DOCKER_BIN" network rm "$MACVLAN_NETWORK_NAME"
+  if [ -n "${MACVLAN_IP_RANGE:-}" ]; then
+    "$DOCKER_BIN" network create --driver macvlan --ipv6 \
+      --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" --ip-range "$MACVLAN_IP_RANGE" \
+      --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
+      --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
+  else
+    "$DOCKER_BIN" network create --driver macvlan --ipv6 \
+      --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" \
+      --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
+      --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
+  fi
+  "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
+    -f "$DEPLOY_DIR/compose.yaml" up -d --no-build --force-recreate shellcrash tailscale
+  sleep 3
 fi
 
-: "${LAN_SUBNET:?could not determine LAN_SUBNET}"
-: "${GATEWAY_IP:?could not determine GATEWAY_IP}"
-echo "IPv4 macvlan: name=$MACVLAN_NETWORK_NAME parent=$PARENT_IFACE subnet=$LAN_SUBNET gw=$GATEWAY_IP"
+echo "=== 2. Detect live global IPv6 prefix & gateway from QNAP host ($PARENT_IFACE) ==="
+# Prefer active (non-deprecated) global 2xxx:/3xxx: address on PARENT_IFACE
+LIVE_ADDR="$(ip -6 addr show dev "$PARENT_IFACE" scope global -deprecated 2>/dev/null | \
+  awk '!/deprecated/ && /inet6 [23][0-9a-fA-F]*:/ {print $2; exit}')"
+if [ -z "$LIVE_ADDR" ]; then
+  LIVE_ADDR="$(ip -6 addr show dev "$PARENT_IFACE" scope global 2>/dev/null | \
+    awk '!/deprecated/ && /inet6 [23][0-9a-fA-F]*:/ {print $2; exit}')"
+fi
+LIVE_GW="$(ip -6 route show default dev "$PARENT_IFACE" 2>/dev/null | awk '/via /{print $3; exit}')"
+if [ -z "$LIVE_GW" ]; then
+  LIVE_GW="$(ip -6 route show default 2>/dev/null | awk '/via /{print $3; exit}')"
+fi
 
-echo "=== 2. Download tracked files from Git ($REPO_RAW) ==="
-mkdir -p "$TMP_DIR/container/shellcrash"
-fetch_file "compose.qnap.yaml" "$TMP_DIR/compose.yaml"
-fetch_file "container/shellcrash/Dockerfile.qnap" "$TMP_DIR/container/shellcrash/Dockerfile.qnap"
-fetch_file "container/shellcrash/qnap-host-shim.sh" "$TMP_DIR/container/shellcrash/qnap-host-shim.sh"
-fetch_file "container/shellcrash/enable-ipv6-slaac.sh" "$TMP_DIR/container/shellcrash/enable-ipv6-slaac.sh"
-chmod +x "$TMP_DIR/container/shellcrash/qnap-host-shim.sh" "$TMP_DIR/container/shellcrash/enable-ipv6-slaac.sh"
-
-echo "=== 3. Backup current live files -> $BACKUP_DIR ==="
-mkdir -p "$BACKUP_DIR/container/shellcrash" "$DEPLOY_DIR/container/shellcrash"
-[ -f "$DEPLOY_DIR/compose.yaml" ] && cp -p "$DEPLOY_DIR/compose.yaml" "$BACKUP_DIR/compose.yaml"
-for f in Dockerfile.qnap qnap-host-shim.sh enable-ipv6-slaac.sh; do
-  [ -f "$DEPLOY_DIR/container/shellcrash/$f" ] && \
-    cp -p "$DEPLOY_DIR/container/shellcrash/$f" "$BACKUP_DIR/container/shellcrash/$f"
-done
-
-echo "=== 4. Sync files & validate compose BEFORE touching running containers ==="
-cp "$TMP_DIR/compose.yaml" "$DEPLOY_DIR/compose.yaml"
-cp "$TMP_DIR/container/shellcrash/Dockerfile.qnap" "$DEPLOY_DIR/container/shellcrash/Dockerfile.qnap"
-cp "$TMP_DIR/container/shellcrash/qnap-host-shim.sh" "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh"
-cp "$TMP_DIR/container/shellcrash/enable-ipv6-slaac.sh" "$DEPLOY_DIR/container/shellcrash/enable-ipv6-slaac.sh"
-chmod +x "$DEPLOY_DIR/container/shellcrash/qnap-host-shim.sh" "$DEPLOY_DIR/container/shellcrash/enable-ipv6-slaac.sh"
-
-if ! "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
-  -f "$DEPLOY_DIR/compose.yaml" config --quiet; then
-  echo "ERROR: compose validation failed; restoring backup" >&2
-  cp -p "$BACKUP_DIR/compose.yaml" "$DEPLOY_DIR/compose.yaml"
+echo "Host $PARENT_IFACE global IPv6: ${LIVE_ADDR:-NONE} | gw: ${LIVE_GW:-NONE}"
+if [ -z "$LIVE_ADDR" ] || [ -z "$LIVE_GW" ]; then
+  echo "ERROR: could not detect live global IPv6 prefix or gateway on $PARENT_IFACE" >&2
+  ip -6 addr show dev "$PARENT_IFACE" >&2 || true
+  ip -6 route show >&2 || true
   exit 1
 fi
 
-echo "=== 5. Pre-build shellcrash-qnap offline if base image is cached ==="
-if "$DOCKER_BIN" image inspect juewuy/shellcrash:latest >/dev/null 2>&1; then
-  DOCKER_BUILDKIT=0 "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
-    -f "$DEPLOY_DIR/compose.yaml" build shellcrash || \
-    echo "WARN: offline build skipped; reusing existing local shellcrash-qnap image"
-else
-  echo "INFO: juewuy/shellcrash:latest not cached locally; reusing existing shellcrash-qnap image"
-fi
+# Extract /64 prefix (first 4 hextets) from global address
+LIVE_PREFIX="$(printf '%s\n' "$LIVE_ADDR" | cut -d/ -f1 | awk -F: '{print $1":"$2":"$3":"$4}')"
+TARGET_V6="${LIVE_PREFIX}${HOST_SUFFIX}/64"
+echo "Target container IPv6: $TARGET_V6 via $LIVE_GW"
 
-echo "=== 6. Recreate $MACVLAN_NETWORK_NAME with dummy ULA IPv6 (keeps EnableIPv6=true for SLAAC) ==="
-"$DOCKER_BIN" stop "$TS_NAME" "$SC_NAME" || true
-"$DOCKER_BIN" rm -f "$TS_NAME" "$SC_NAME" || true
-"$DOCKER_BIN" network rm "$MACVLAN_NETWORK_NAME"
-
-DUMMY_ULA_SUBNET="${DUMMY_ULA_SUBNET:-fd00:131::/64}"
-DUMMY_ULA_GW="${DUMMY_ULA_GW:-fd00:131::1}"
-
-if [ -n "${MACVLAN_IP_RANGE:-}" ]; then
-  "$DOCKER_BIN" network create --driver macvlan --ipv6 \
-    --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" --ip-range "$MACVLAN_IP_RANGE" \
-    --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
-    --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
-else
-  "$DOCKER_BIN" network create --driver macvlan --ipv6 \
-    --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" \
-    --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
-    --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
-fi
-
-echo "=== 7. Start updated shellcrash + tailscale ==="
-"$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
-  -f "$DEPLOY_DIR/compose.yaml" up -d --no-build --force-recreate shellcrash tailscale
-
-echo "=== 8. Drop dummy ULA default route, persist hook, wait 10s for H3C RA & verify ==="
-"$DOCKER_BIN" exec "$SC_NAME" /usr/local/sbin/enable-ipv6-slaac.sh || true
-"$DOCKER_BIN" exec "$SC_NAME" /bin/sh -c '
-  if [ ! -f /etc/s6-overlay/s6-rc.d/ipv6-slaac/up ]; then
-    mkdir -p /etc/ShellCrash/task
-    touch /etc/ShellCrash/task/bfstart.sh
-    grep -q "enable-ipv6-slaac.sh" /etc/ShellCrash/task/bfstart.sh || \
-      printf "\n/usr/local/sbin/enable-ipv6-slaac.sh &\n" >> /etc/ShellCrash/task/bfstart.sh
-    chmod +x /etc/ShellCrash/task/bfstart.sh
+echo "=== 3. Sync live IPv6 address & default route onto $SC_NAME eth0 (zero restart) ==="
+# Remove dummy ULA default route and any stale 2xxx:/3xxx: addresses on eth0
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 route del default via "$DUMMY_ULA_GW" dev eth0 2>/dev/null || true
+OLD_V6S="$("$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0 scope global | \
+  awk '/inet6 [23][0-9a-fA-F]*:/ {print $2}')"
+for old in $OLD_V6S; do
+  if [ "$old" != "$TARGET_V6" ]; then
+    echo "Removing stale container IPv6: $old"
+    "$DOCKER_BIN" exec "$SC_NAME" ip -6 addr del "$old" dev eth0 2>/dev/null || true
   fi
-' || true
-sleep 10
+done
+
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 addr replace "$TARGET_V6" dev eth0
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 route replace default via "$LIVE_GW" dev eth0
+
+echo "=== 4. Verify live IPv6 reachability & Tailscale netcheck ==="
 echo "--- ip -6 addr show dev eth0 ---"
-"$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0 || true
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0
 echo "--- ip -6 route show ---"
-"$DOCKER_BIN" exec "$SC_NAME" ip -6 route show || true
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 route show
+echo "--- ip -6 route get 2606:4700:4700::1111 ---"
+"$DOCKER_BIN" exec "$SC_NAME" ip -6 route get 2606:4700:4700::1111 || true
+echo "--- ping6 2400:3200::1 ---"
+"$DOCKER_BIN" exec "$SC_NAME" ping -6 -c 2 -W 2 2400:3200::1 || true
 echo "--- tailscale netcheck ---"
 "$DOCKER_BIN" exec "$TS_NAME" tailscale netcheck || true
