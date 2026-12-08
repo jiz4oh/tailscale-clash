@@ -1,0 +1,23 @@
+FROM juewuy/shellcrash:latest
+
+# QNAP kernels do not load nf_tables; ShellCrash must use iptables-legacy.
+RUN apk add --no-cache iptables iptables-legacy \
+    && rm -f /usr/sbin/iptables /usr/sbin/ip6tables \
+    && ln -s /usr/sbin/xtables-legacy-multi /usr/sbin/iptables \
+    && printf '#!/bin/sh\nexit 1\n' > /usr/sbin/ip6tables \
+    && chmod +x /usr/sbin/ip6tables \
+    && sed -i 's/^firewall_mod=.*/firewall_mod=iptables/' /etc/ShellCrash/configs/ShellCrash.cfg \
+    && sed -i 's/198\.18\.0\.0\/15/28.0.0.0\/8/g' \
+        /etc/ShellCrash/starts/clash_modify.sh \
+        /etc/ShellCrash/starts/fw_iptables.sh \
+        /etc/ShellCrash/starts/fw_nftables.sh \
+        /etc/ShellCrash/starts/fw_stop.sh \
+        /etc/ShellCrash/starts/singbox_modify.sh \
+    && sed -i 's/198\.18\.0\.1\/15/28.0.0.1\/8/g' /etc/ShellCrash/starts/singbox_modify.sh \
+    && mkdir -p /etc/s6-overlay/s6-rc.d/shellcrash/dependencies.d \
+    && touch /etc/s6-overlay/s6-rc.d/shellcrash/dependencies.d/bfstart \
+    && mkdir -p /etc/s6-overlay/s6-rc.d/afstart/dependencies.d \
+    && touch /etc/s6-overlay/s6-rc.d/afstart/dependencies.d/shellcrash \
+    && touch /etc/s6-overlay/s6-rc.d/user/contents.d/bfstart \
+    && touch /etc/s6-overlay/s6-rc.d/user/contents.d/shellcrash \
+    && touch /etc/s6-overlay/s6-rc.d/user/contents.d/afstart
