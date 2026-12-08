@@ -134,18 +134,23 @@ else
   echo "INFO: juewuy/shellcrash:latest not cached locally; reusing existing shellcrash-qnap image"
 fi
 
-echo "=== 6. Recreate $MACVLAN_NETWORK_NAME as IPv4-only (clear stale static IPv6) ==="
+echo "=== 6. Recreate $MACVLAN_NETWORK_NAME with dummy ULA IPv6 (keeps EnableIPv6=true for SLAAC) ==="
 "$DOCKER_BIN" stop "$TS_NAME" "$SC_NAME" || true
 "$DOCKER_BIN" rm -f "$TS_NAME" "$SC_NAME" || true
 "$DOCKER_BIN" network rm "$MACVLAN_NETWORK_NAME"
 
+DUMMY_ULA_SUBNET="${DUMMY_ULA_SUBNET:-fd00:131::/64}"
+DUMMY_ULA_GW="${DUMMY_ULA_GW:-fd00:131::1}"
+
 if [ -n "${MACVLAN_IP_RANGE:-}" ]; then
-  "$DOCKER_BIN" network create --driver macvlan \
+  "$DOCKER_BIN" network create --driver macvlan --ipv6 \
     --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" --ip-range "$MACVLAN_IP_RANGE" \
+    --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
     --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
 else
-  "$DOCKER_BIN" network create --driver macvlan \
+  "$DOCKER_BIN" network create --driver macvlan --ipv6 \
     --subnet "$LAN_SUBNET" --gateway "$GATEWAY_IP" \
+    --subnet "$DUMMY_ULA_SUBNET" --gateway "$DUMMY_ULA_GW" \
     --opt parent="$PARENT_IFACE" "$MACVLAN_NETWORK_NAME"
 fi
 
@@ -153,19 +158,18 @@ echo "=== 7. Start updated shellcrash + tailscale ==="
 "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
   -f "$DEPLOY_DIR/compose.yaml" up -d --no-build --force-recreate shellcrash tailscale
 
-echo "=== 8. Apply SLAAC sysctls, persist hook if needed, wait 8s & verify ==="
+echo "=== 8. Drop dummy ULA default route, persist hook, wait 10s for H3C RA & verify ==="
 "$DOCKER_BIN" exec "$SC_NAME" /usr/local/sbin/enable-ipv6-slaac.sh || true
-# Persist across container restarts via ShellCrash's /etc/ShellCrash/task/bfstart.sh if image wasn't rebuilt
 "$DOCKER_BIN" exec "$SC_NAME" /bin/sh -c '
   if [ ! -f /etc/s6-overlay/s6-rc.d/ipv6-slaac/up ]; then
     mkdir -p /etc/ShellCrash/task
     touch /etc/ShellCrash/task/bfstart.sh
     grep -q "enable-ipv6-slaac.sh" /etc/ShellCrash/task/bfstart.sh || \
-      printf "\n/usr/local/sbin/enable-ipv6-slaac.sh\n" >> /etc/ShellCrash/task/bfstart.sh
+      printf "\n/usr/local/sbin/enable-ipv6-slaac.sh &\n" >> /etc/ShellCrash/task/bfstart.sh
     chmod +x /etc/ShellCrash/task/bfstart.sh
   fi
 ' || true
-sleep 8
+sleep 10
 echo "--- ip -6 addr show dev eth0 ---"
 "$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0 || true
 echo "--- ip -6 route show ---"
