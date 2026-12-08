@@ -1,0 +1,101 @@
+# Standalone QNAP deployment. Run this file by itself; do not layer Compose files.
+services:
+  shellcrash:
+    build:
+      context: ./container/shellcrash
+      dockerfile: Dockerfile.qnap
+    image: shellcrash-qnap:${SC_IMAGE_TAG:-latest}
+    container_name: ${SC_CONTAINER_NAME:-shellcrash}
+    restart: unless-stopped
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+      - NET_RAW
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      - net.ipv4.ip_forward=1
+      - net.ipv6.conf.all.forwarding=${QNAP_IPV6_FORWARDING:?set QNAP_IPV6_FORWARDING in .env}
+      - net.ipv6.conf.default.forwarding=${QNAP_IPV6_FORWARDING:?set QNAP_IPV6_FORWARDING in .env}
+    volumes:
+      - ./shellcrash:/etc/ShellCrash
+    extra_hosts:
+      - "qnap-host:${QNAP_HOST_SHIM_IP:?set QNAP_HOST_SHIM_IP in .env}"
+    networks:
+      proxy:
+        ipv4_address: ${SHELLCRASH_IP:?set SHELLCRASH_IP in .env}
+        ipv6_address: ${SHELLCRASH_IPV6:?set SHELLCRASH_IPV6 in .env}
+      backend:
+        ipv4_address: ${BACKEND_IP:?set BACKEND_IP in .env}
+  #
+  qnap-host-shim:
+    image: tailscale/tailscale:${TS_IMAGE_TAG:-v1.102.2}
+    container_name: ${QNAP_SHIM_CONTAINER_NAME:-shellcrash-qnap-shim}
+    restart: unless-stopped
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PARENT_IFACE: ${PARENT_IFACE:?set PARENT_IFACE in .env}
+      SHELLCRASH_IP: ${SHELLCRASH_IP:?set SHELLCRASH_IP in .env}
+      QNAP_HOST_SHIM_IP: ${QNAP_HOST_SHIM_IP:?set QNAP_HOST_SHIM_IP in .env}
+      QNAP_SHIM_IFACE: ${QNAP_SHIM_IFACE:-qvs0-shellcrash}
+    volumes:
+      - ./container/shellcrash/qnap-host-shim.sh:/usr/local/sbin/qnap-host-shim.sh:ro
+      - /proc/sys/net/bridge/bridge-nf-call-iptables:/host-bridge-nf-call-iptables:rw
+    command: ["/bin/sh", "/usr/local/sbin/qnap-host-shim.sh"]
+
+  tailscale:
+    image: tailscale/tailscale:${TS_IMAGE_TAG:-v1.102.2}
+    container_name: ${TS_CONTAINER_NAME:-shellcrash-tailscale}
+    restart: unless-stopped
+    network_mode: service:shellcrash
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in .env}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_HOSTNAME: ${TS_HOSTNAME:-shellcrash}
+      TS_ROUTES: ${TS_ROUTES:?set TS_ROUTES in .env}
+      TS_EXTRA_ARGS: ${QNAP_TS_EXTRA_ARGS?set QNAP_TS_EXTRA_ARGS in .env}
+      TS_TAILSCALED_EXTRA_ARGS: ${TS_TAILSCALED_EXTRA_ARGS:?set TS_TAILSCALED_EXTRA_ARGS in .env}
+    volumes:
+      - ./tailscale-state:/var/lib/tailscale
+    depends_on:
+      - shellcrash
+
+  mitmproxy:
+    image: mitmproxy/mitmproxy:latest
+    profiles: [mitmproxy]
+    restart: "no"
+    network_mode: service:shellcrash
+    environment:
+      MITMPROXY_AUTH: ${MITMPROXY_AUTH:-}
+      MITMPROXY_UPSTREAM: ${MITMPROXY_UPSTREAM:-http://shellcrash:7890}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+          : "$${MITMPROXY_AUTH:?set MITMPROXY_AUTH to username:password}"
+          exec docker-entrypoint.sh mitmweb \
+            --mode "upstream:$$MITMPROXY_UPSTREAM" \
+            --listen-host 0.0.0.0 --listen-port 8080 \
+            --web-host 0.0.0.0 --web-port 8081 \
+            --set web_open_browser=false --set block_global=false \
+            --set "proxyauth=$$MITMPROXY_AUTH"
+    volumes:
+      - ./mitmproxy:/home/mitmproxy/.mitmproxy
+    depends_on:
+      - shellcrash
+
+networks:
+  proxy:
+    external: true
+    name: ${MACVLAN_NETWORK_NAME:?set MACVLAN_NETWORK_NAME in .env}
+  backend:
+    external: true
+    name: ${BACKEND_NETWORK:?set BACKEND_NETWORK in .env}
