@@ -1,5 +1,6 @@
 .env
 tailscale-state/
+/mitmproxy/
 /shellcrash/
 /dhcp.csv
 /cache.db
@@ -10,4 +11,6 @@ tailscale-state/
 /rules/
 /ruleset/
 *.log
+/.agents/
+docs/*-deployment.md
 .DS_Store

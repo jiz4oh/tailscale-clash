@@ -53,7 +53,14 @@ ShellCrash 将 fake-IP 流量交给 CrashCore。Tailnet 源地址仍在 `100.64.
 
 - 基础配置中的 `TS_EXTRA_ARGS` 为空，只通告 `TS_ROUTES=28.0.0.0/8`。
 - Linux 旁路由完整配置使用 `TS_ROUTER_EXTRA_ARGS`，默认包含 `--advertise-exit-node --snat-subnet-routes=true`。
+- `TS_TAILSCALED_EXTRA_ARGS` 是可选的 `tailscaled` 参数，与 `TS_EXTRA_ARGS` 的 `tailscale up` 参数分开；需要固定公网 UDP 入站时可设置 `--port=<UDP_PORT>`。
 - 两种配置都使用内核 TUN、IPv4/IPv6 forwarding 和 ShellCrash 防火墙；旁路由额外提供物理 LAN 路径。
+
+Tailscale 自动分配的 `fd7a:115c:a1e0::/48` 只表示 Tailnet 地址。需要公网 IPv6 直连时，必须让共享网络命名空间中的 ShellCrash `eth0` 获得上游 `/64` 内的全局地址和默认路由；sidecar 会继承该地址。QNAP 使用 `external: true` 的 macvlan 时，Docker 不会修改既有网络的 IPv6 能力，必须先以双栈 IPAM 重建网络，再设置 `ipv6_address`。
+
+## Tailnet ingress and NAT
+
+需要公网节点主动访问时，网关应将配置的 UDP 端口转发到运行 Tailscale 的节点，并保持外部端口与本地监听端口一致。`tailscale netcheck` 如果持续显示变化的公网端口，冷启动入站可能超时；目标节点先发起流量后出现的成功连接属于 UDP 打洞，不能替代稳定的端口映射。
 
 ## Linux host shim
 

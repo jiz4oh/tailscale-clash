@@ -14,6 +14,7 @@ docker compose -f compose.router.yaml up -d
 - `LAN_SUBNET`、`GATEWAY_IP`、`SHELLCRASH_IP`、`MACVLAN_IP_RANGE`：macvlan 网络参数。
 - `HOST_SHIM_IP`：LAN 中未占用的宿主 shim 地址；填写纯 IP，服务会配置为 `/32`。
 - `HOST_SHIM_IFACE`：shim 接口名；未填写时使用 `shellcrash-host-shim`。
+- `TS_TAILSCALED_EXTRA_ARGS`：可选的 `tailscaled` 参数；需要固定公网 UDP 入站时填写 `--port=<UDP_PORT>`，并让上游网关保持该端口。
 
 `HOST_SHIM_IP` 应避开 `MACVLAN_IP_RANGE`，并在启动前确认没有被局域网设备使用。
 
