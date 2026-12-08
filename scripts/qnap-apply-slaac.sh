@@ -125,9 +125,14 @@ if ! "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FI
   exit 1
 fi
 
-echo "=== 5. Pre-build shellcrash-qnap image while production stays UP ==="
-"$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
-  -f "$DEPLOY_DIR/compose.yaml" build shellcrash
+echo "=== 5. Pre-build shellcrash-qnap offline if base image is cached ==="
+if "$DOCKER_BIN" image inspect juewuy/shellcrash:latest >/dev/null 2>&1; then
+  DOCKER_BUILDKIT=0 "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
+    -f "$DEPLOY_DIR/compose.yaml" build shellcrash || \
+    echo "WARN: offline build skipped; reusing existing local shellcrash-qnap image"
+else
+  echo "INFO: juewuy/shellcrash:latest not cached locally; reusing existing shellcrash-qnap image"
+fi
 
 echo "=== 6. Recreate $MACVLAN_NETWORK_NAME as IPv4-only (clear stale static IPv6) ==="
 "$DOCKER_BIN" stop "$TS_NAME" "$SC_NAME" || true
@@ -146,9 +151,20 @@ fi
 
 echo "=== 7. Start updated shellcrash + tailscale ==="
 "$DOCKER_BIN" compose --project-directory "$DEPLOY_DIR" --env-file "$ENV_FILE" \
-  -f "$DEPLOY_DIR/compose.yaml" up -d --force-recreate shellcrash tailscale
+  -f "$DEPLOY_DIR/compose.yaml" up -d --no-build --force-recreate shellcrash tailscale
 
-echo "=== 8. Wait 8s for H3C IPv6 RA (SLAAC) & verify ==="
+echo "=== 8. Apply SLAAC sysctls, persist hook if needed, wait 8s & verify ==="
+"$DOCKER_BIN" exec "$SC_NAME" /usr/local/sbin/enable-ipv6-slaac.sh || true
+# Persist across container restarts via ShellCrash's /etc/ShellCrash/task/bfstart.sh if image wasn't rebuilt
+"$DOCKER_BIN" exec "$SC_NAME" /bin/sh -c '
+  if [ ! -f /etc/s6-overlay/s6-rc.d/ipv6-slaac/up ]; then
+    mkdir -p /etc/ShellCrash/task
+    touch /etc/ShellCrash/task/bfstart.sh
+    grep -q "enable-ipv6-slaac.sh" /etc/ShellCrash/task/bfstart.sh || \
+      printf "\n/usr/local/sbin/enable-ipv6-slaac.sh\n" >> /etc/ShellCrash/task/bfstart.sh
+    chmod +x /etc/ShellCrash/task/bfstart.sh
+  fi
+' || true
 sleep 8
 echo "--- ip -6 addr show dev eth0 ---"
 "$DOCKER_BIN" exec "$SC_NAME" ip -6 addr show dev eth0 || true
